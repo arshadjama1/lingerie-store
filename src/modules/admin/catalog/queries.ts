@@ -84,7 +84,7 @@ export async function listAdminProducts(
       maxPrice: sql<string>`(SELECT COALESCE(MAX(pv.price), 0)::text FROM product_variants pv WHERE pv.product_id = ${products.id})`,
       primaryImageUrl: sql<
         string | null
-      >`(SELECT pi.url FROM product_images pi WHERE pi.product_id = ${products.id} AND pi.is_primary = true LIMIT 1)`,
+      >`(SELECT pi.url FROM product_images pi WHERE pi.product_id = ${products.id} ORDER BY pi.is_primary DESC, pi.variant_id IS NULL DESC, pi.sort_order ASC LIMIT 1)`,
     })
     .from(products)
     .leftJoin(categories, eq(products.categoryId, categories.id))
@@ -125,11 +125,14 @@ export async function getAdminProductById(
       category: true,
       brand: true,
       variants: {
+        orderBy: [asc(productVariants.sortOrder)],
         with: {
           inventory: true,
         },
       },
-      images: true,
+      images: {
+        orderBy: [asc(productImages.sortOrder)],
+      },
     },
   });
 
@@ -251,11 +254,22 @@ export async function getAdminCatalogStats(): Promise<AdminCatalogStats> {
 
 function resolveImageVariantIds(
   images: AdminProductImageInput[],
-  variantsWithIds: { resolvedId: string; color: string | null }[]
+  variantsWithIds: {
+    resolvedId: string;
+    color: string | null;
+    isActive: boolean;
+    sortOrder: number;
+  }[]
 ): (string | null)[] {
   const validVariantIds = new Set(variantsWithIds.map((v) => v.resolvedId));
+  // Prefer active variants first (by sortOrder) so storefront queries on active
+  // variants find the linked cover and gallery images reliably.
+  const orderedVariants = [...variantsWithIds].sort(
+    (a, b) =>
+      Number(b.isActive) - Number(a.isActive) || a.sortOrder - b.sortOrder
+  );
   const colorToVariantId = new Map<string, string>();
-  for (const v of variantsWithIds) {
+  for (const v of orderedVariants) {
     const colorKey = v.color?.trim().toLowerCase();
     if (colorKey && !colorToVariantId.has(colorKey)) {
       colorToVariantId.set(colorKey, v.resolvedId);
@@ -273,6 +287,39 @@ function resolveImageVariantIds(
     }
     return null;
   });
+}
+
+/**
+ * Ensures each color group (by resolved variantId, or null for shared images)
+ * has exactly one primary cover image so per-color storefront cards and
+ * galleries always resolve a deterministic cover.
+ */
+function normalizeImagePrimaryFlags(
+  images: AdminProductImageInput[],
+  resolvedVariantIds: (string | null)[]
+): boolean[] {
+  const primaryFlags = images.map((img) => Boolean(img.isPrimary));
+  const groups = new Map<string, number[]>();
+
+  resolvedVariantIds.forEach((vid, idx) => {
+    const key = vid ?? "__shared__";
+    const indices = groups.get(key) ?? [];
+    indices.push(idx);
+    groups.set(key, indices);
+  });
+
+  for (const indices of groups.values()) {
+    const firstPrimaryIdx = indices.find((idx) => primaryFlags[idx]);
+    if (firstPrimaryIdx !== undefined) {
+      for (const idx of indices) {
+        primaryFlags[idx] = idx === firstPrimaryIdx;
+      }
+    } else if (indices.length > 0) {
+      primaryFlags[indices[0]] = true;
+    }
+  }
+
+  return primaryFlags;
 }
 
 function handleCatalogDbError(err: unknown): never {
@@ -379,6 +426,10 @@ export async function createAdminProduct(
           input.images,
           variantsWithIds
         );
+        const normalizedPrimaryFlags = normalizeImagePrimaryFlags(
+          input.images,
+          resolvedImageVariantIds
+        );
 
         await tx.insert(productImages).values(
           input.images.map((img, idx) => ({
@@ -387,7 +438,7 @@ export async function createAdminProduct(
             url: img.url,
             storagePath: img.storagePath,
             alt: img.alt,
-            isPrimary: img.isPrimary,
+            isPrimary: normalizedPrimaryFlags[idx],
             sortOrder: img.sortOrder,
             variantId: resolvedImageVariantIds[idx],
           }))
@@ -546,6 +597,10 @@ export async function updateAdminProduct(
           input.images,
           variantsWithIds
         );
+        const normalizedPrimaryFlags = normalizeImagePrimaryFlags(
+          input.images,
+          resolvedImageVariantIds
+        );
 
         // Bulk upsert all images - single INSERT ... ON CONFLICT DO UPDATE.
         await tx
@@ -557,7 +612,7 @@ export async function updateAdminProduct(
               url: img.url,
               storagePath: img.storagePath,
               alt: img.alt,
-              isPrimary: img.isPrimary,
+              isPrimary: normalizedPrimaryFlags[idx],
               sortOrder: img.sortOrder,
               variantId: resolvedImageVariantIds[idx],
             }))
