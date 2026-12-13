@@ -11,11 +11,14 @@ import { createId } from "@paralleldrive/cuid2";
 import { and, asc, desc, eq, ilike, notInArray, or, sql } from "drizzle-orm";
 import "server-only";
 
+import { ConflictError, ValidationError } from "@/lib/errors";
+
 import type {
   AdminBrandOption,
   AdminCatalogStats,
   AdminCategoryOption,
   AdminProductDetail,
+  AdminProductImageInput,
   AdminProductInput,
   ListAdminProductsParams,
   ListAdminProductsResult,
@@ -246,149 +249,108 @@ export async function getAdminCatalogStats(): Promise<AdminCatalogStats> {
   };
 }
 
-export async function createAdminProduct(
-  input: AdminProductInput
-): Promise<string> {
-  return await db.transaction(async (tx) => {
-    const category = await tx.query.categories.findFirst({
-      where: eq(categories.id, input.categoryId),
-    });
-    if (!category) throw new Error("Category not found");
-
-    const productId = createId();
-
-    await tx.insert(products).values({
-      id: productId,
-      name: input.name,
-      slug: input.slug,
-      description: input.description,
-      categoryId: input.categoryId,
-      categoryPath: category.path,
-      brandId: input.brandId,
-      hsnCode: input.hsnCode,
-      attributes: input.attributes,
-      tags: input.tags,
-      isActive: input.isActive,
-      isFeatured: input.isFeatured,
-      metaTitle: input.metaTitle,
-      metaDesc: input.metaDesc,
-    });
-
-    if (input.variants && input.variants.length > 0) {
-      for (const v of input.variants) {
-        const variantId = createId();
-        await tx.insert(productVariants).values({
-          id: variantId,
-          productId,
-          sku: v.sku,
-          size: v.size,
-          color: v.color,
-          colorHex: v.colorHex,
-          price: v.price,
-          mrp: v.mrp,
-          weightGrams: v.weightGrams,
-          isActive: v.isActive,
-          sortOrder: v.sortOrder,
-        });
-
-        await tx.insert(inventory).values({
-          id: createId(),
-          variantId,
-          quantity: v.stock,
-          reservedQuantity: 0,
-          lowStockAlert: v.lowStockAlert,
-        });
-      }
+function resolveImageVariantIds(
+  images: AdminProductImageInput[],
+  variantsWithIds: { resolvedId: string; color: string | null }[]
+): (string | null)[] {
+  const validVariantIds = new Set(variantsWithIds.map((v) => v.resolvedId));
+  const colorToVariantId = new Map<string, string>();
+  for (const v of variantsWithIds) {
+    const colorKey = v.color?.trim().toLowerCase();
+    if (colorKey && !colorToVariantId.has(colorKey)) {
+      colorToVariantId.set(colorKey, v.resolvedId);
     }
+  }
 
-    if (input.images && input.images.length > 0) {
-      for (const img of input.images) {
-        await tx.insert(productImages).values({
-          id: createId(),
-          productId,
-          url: img.url,
-          storagePath: img.storagePath,
-          alt: img.alt,
-          isPrimary: img.isPrimary,
-          sortOrder: img.sortOrder,
-          variantId: img.variantId,
-        });
-      }
+  return images.map((img) => {
+    const colorKey = img.variantColor?.trim().toLowerCase();
+    if (colorKey) {
+      const matched = colorToVariantId.get(colorKey);
+      if (matched) return matched;
     }
-
-    return productId;
+    if (img.variantId && validVariantIds.has(img.variantId)) {
+      return img.variantId;
+    }
+    return null;
   });
 }
 
-export async function updateAdminProduct(
-  id: string,
-  input: AdminProductInput
-): Promise<void> {
-  await db.transaction(async (tx) => {
-    // 1. Resolve category (needed for categoryPath) - must be sequential.
-    const category = await tx.query.categories.findFirst({
-      where: eq(categories.id, input.categoryId),
-    });
-    if (!category) throw new Error("Category not found");
+function handleCatalogDbError(err: unknown): never {
+  const pgErr = (
+    err && typeof err === "object" && "cause" in err ? err.cause : err
+  ) as { code?: string; constraint?: string; detail?: string } | undefined;
 
-    // 2. Update the product row.
-    await tx
-      .update(products)
-      .set({
+  if (pgErr?.code === "23505") {
+    const constraint = pgErr.constraint ?? "";
+    const detail = pgErr.detail ?? "";
+    if (constraint.includes("slug") || detail.includes("(slug)")) {
+      throw new ConflictError(
+        "A product with this URL slug already exists. Please use a different slug."
+      );
+    }
+    if (constraint.includes("sku") || detail.includes("(sku)")) {
+      throw new ConflictError(
+        "One or more variant SKUs already exist on another product. Please ensure all SKUs are unique."
+      );
+    }
+    throw new ConflictError("Duplicate product or variant data.");
+  }
+
+  if (pgErr?.code === "23514") {
+    throw new ValidationError(
+      "Variant price cannot exceed MRP and stock quantities must be non-negative."
+    );
+  }
+
+  if (pgErr?.code === "23503") {
+    throw new ValidationError(
+      "Invalid category, brand, or variant reference selected."
+    );
+  }
+
+  throw err;
+}
+
+export async function createAdminProduct(
+  input: AdminProductInput
+): Promise<string> {
+  try {
+    return await db.transaction(async (tx) => {
+      const category = await tx.query.categories.findFirst({
+        where: eq(categories.id, input.categoryId),
+      });
+      if (!category) throw new ValidationError("Selected category not found");
+
+      const productId = createId();
+
+      await tx.insert(products).values({
+        id: productId,
         name: input.name,
         slug: input.slug,
-        description: input.description,
+        description: input.description || null,
         categoryId: input.categoryId,
         categoryPath: category.path,
-        brandId: input.brandId,
-        hsnCode: input.hsnCode,
+        brandId: input.brandId || null,
+        hsnCode: input.hsnCode || null,
         attributes: input.attributes,
         tags: input.tags,
         isActive: input.isActive,
         isFeatured: input.isFeatured,
-        metaTitle: input.metaTitle,
-        metaDesc: input.metaDesc,
-        updatedAt: new Date(),
-      })
-      .where(eq(products.id, id));
+        metaTitle: input.metaTitle || null,
+        metaDesc: input.metaDesc || null,
+      });
 
-    // 3. Variants - delete orphans, then bulk-upsert in TWO queries total
-    //    (one for product_variants, one for inventory) regardless of row count.
-    if (input.variants && input.variants.length > 0) {
-      const incomingVariantIds = input.variants
-        .map((v) => v.id)
-        .filter((vid): vid is string => !!vid);
-
-      // Delete variants removed in the form. The cascade on product_variants ->
-      // inventory means their inventory rows are deleted automatically.
-      if (incomingVariantIds.length > 0) {
-        await tx
-          .delete(productVariants)
-          .where(
-            and(
-              eq(productVariants.productId, id),
-              notInArray(productVariants.id, incomingVariantIds)
-            )
-          );
-      } else {
-        await tx
-          .delete(productVariants)
-          .where(eq(productVariants.productId, id));
-      }
-
-      // Assign stable IDs to new variants so inventory can reference them.
-      const variantsWithIds = input.variants.map((v) => ({
+      const variantsWithIds = (input.variants ?? []).map((v) => ({
         ...v,
-        resolvedId: v.id ?? createId(),
+        resolvedId: createId(),
       }));
 
-      // Bulk upsert all variants - single INSERT ... ON CONFLICT DO UPDATE.
-      await tx
-        .insert(productVariants)
-        .values(
+      if (variantsWithIds.length > 0) {
+        // Bulk insert all variants and inventory in 2 queries regardless of color/size count.
+        await tx.insert(productVariants).values(
           variantsWithIds.map((v) => ({
             id: v.resolvedId,
-            productId: id,
+            productId,
             sku: v.sku,
             size: v.size,
             color: v.color,
@@ -399,27 +361,9 @@ export async function updateAdminProduct(
             isActive: v.isActive,
             sortOrder: v.sortOrder,
           }))
-        )
-        .onConflictDoUpdate({
-          target: productVariants.id,
-          set: {
-            sku: sql`excluded.sku`,
-            size: sql`excluded.size`,
-            color: sql`excluded.color`,
-            colorHex: sql`excluded.color_hex`,
-            price: sql`excluded.price`,
-            mrp: sql`excluded.mrp`,
-            weightGrams: sql`excluded.weight_grams`,
-            isActive: sql`excluded.is_active`,
-            sortOrder: sql`excluded.sort_order`,
-          },
-        });
+        );
 
-      // Bulk upsert inventory - single INSERT ... ON CONFLICT DO UPDATE.
-      // id is a dummy new CUID for new rows; existing rows match on variantId.
-      await tx
-        .insert(inventory)
-        .values(
+        await tx.insert(inventory).values(
           variantsWithIds.map((v) => ({
             id: createId(),
             variantId: v.resolvedId,
@@ -427,66 +371,216 @@ export async function updateAdminProduct(
             reservedQuantity: 0,
             lowStockAlert: v.lowStockAlert,
           }))
-        )
-        .onConflictDoUpdate({
-          target: inventory.variantId,
-          set: {
-            quantity: sql`excluded.quantity`,
-            lowStockAlert: sql`excluded.low_stock_alert`,
-          },
-        });
-    }
-
-    // 4. Images - delete orphans, then bulk-upsert in ONE query.
-    if (input.images && input.images.length > 0) {
-      const incomingImageIds = input.images
-        .map((img) => img.id)
-        .filter((imgId): imgId is string => !!imgId);
-
-      if (incomingImageIds.length > 0) {
-        await tx
-          .delete(productImages)
-          .where(
-            and(
-              eq(productImages.productId, id),
-              notInArray(productImages.id, incomingImageIds)
-            )
-          );
-      } else {
-        await tx.delete(productImages).where(eq(productImages.productId, id));
+        );
       }
 
-      // Bulk upsert all images - single INSERT ... ON CONFLICT DO UPDATE.
-      await tx
-        .insert(productImages)
-        .values(
-          input.images.map((img) => ({
-            id: img.id ?? createId(),
-            productId: id,
+      if (input.images && input.images.length > 0) {
+        const resolvedImageVariantIds = resolveImageVariantIds(
+          input.images,
+          variantsWithIds
+        );
+
+        await tx.insert(productImages).values(
+          input.images.map((img, idx) => ({
+            id: createId(),
+            productId,
             url: img.url,
             storagePath: img.storagePath,
             alt: img.alt,
             isPrimary: img.isPrimary,
             sortOrder: img.sortOrder,
-            variantId: img.variantId,
+            variantId: resolvedImageVariantIds[idx],
           }))
-        )
-        .onConflictDoUpdate({
-          target: productImages.id,
-          set: {
-            url: sql`excluded.url`,
-            storagePath: sql`excluded.storage_path`,
-            alt: sql`excluded.alt`,
-            isPrimary: sql`excluded.is_primary`,
-            sortOrder: sql`excluded.sort_order`,
-            variantId: sql`excluded.variant_id`,
-          },
-        });
-    } else if (input.images && input.images.length === 0) {
-      // Explicitly cleared all images.
-      await tx.delete(productImages).where(eq(productImages.productId, id));
-    }
-  });
+        );
+      }
+
+      return productId;
+    });
+  } catch (err) {
+    handleCatalogDbError(err);
+  }
+}
+
+export async function updateAdminProduct(
+  id: string,
+  input: AdminProductInput
+): Promise<void> {
+  try {
+    await db.transaction(async (tx) => {
+      // 1. Resolve category (needed for categoryPath) - must be sequential.
+      const category = await tx.query.categories.findFirst({
+        where: eq(categories.id, input.categoryId),
+      });
+      if (!category) throw new ValidationError("Selected category not found");
+
+      // 2. Update the product row.
+      await tx
+        .update(products)
+        .set({
+          name: input.name,
+          slug: input.slug,
+          description: input.description || null,
+          categoryId: input.categoryId,
+          categoryPath: category.path,
+          brandId: input.brandId || null,
+          hsnCode: input.hsnCode || null,
+          attributes: input.attributes,
+          tags: input.tags,
+          isActive: input.isActive,
+          isFeatured: input.isFeatured,
+          metaTitle: input.metaTitle || null,
+          metaDesc: input.metaDesc || null,
+          updatedAt: new Date(),
+        })
+        .where(eq(products.id, id));
+
+      // 3. Variants - delete orphans, then bulk-upsert in TWO queries total
+      //    (one for product_variants, one for inventory) regardless of row count.
+      let variantsWithIds: (AdminProductInput["variants"][number] & {
+        resolvedId: string;
+      })[] = [];
+
+      if (input.variants && input.variants.length > 0) {
+        const incomingVariantIds = input.variants
+          .map((v) => v.id)
+          .filter((vid): vid is string => !!vid);
+
+        // Delete variants removed in the form. The cascade on product_variants ->
+        // inventory means their inventory rows are deleted automatically.
+        if (incomingVariantIds.length > 0) {
+          await tx
+            .delete(productVariants)
+            .where(
+              and(
+                eq(productVariants.productId, id),
+                notInArray(productVariants.id, incomingVariantIds)
+              )
+            );
+        } else {
+          await tx
+            .delete(productVariants)
+            .where(eq(productVariants.productId, id));
+        }
+
+        // Assign stable IDs to new variants so inventory and images can reference them.
+        variantsWithIds = input.variants.map((v) => ({
+          ...v,
+          resolvedId: v.id ?? createId(),
+        }));
+
+        // Bulk upsert all variants - single INSERT ... ON CONFLICT DO UPDATE.
+        await tx
+          .insert(productVariants)
+          .values(
+            variantsWithIds.map((v) => ({
+              id: v.resolvedId,
+              productId: id,
+              sku: v.sku,
+              size: v.size,
+              color: v.color,
+              colorHex: v.colorHex,
+              price: v.price,
+              mrp: v.mrp,
+              weightGrams: v.weightGrams,
+              isActive: v.isActive,
+              sortOrder: v.sortOrder,
+            }))
+          )
+          .onConflictDoUpdate({
+            target: productVariants.id,
+            set: {
+              sku: sql`excluded.sku`,
+              size: sql`excluded.size`,
+              color: sql`excluded.color`,
+              colorHex: sql`excluded.color_hex`,
+              price: sql`excluded.price`,
+              mrp: sql`excluded.mrp`,
+              weightGrams: sql`excluded.weight_grams`,
+              isActive: sql`excluded.is_active`,
+              sortOrder: sql`excluded.sort_order`,
+            },
+          });
+
+        // Bulk upsert inventory - single INSERT ... ON CONFLICT DO UPDATE.
+        // id is a dummy new CUID for new rows; existing rows match on variantId.
+        await tx
+          .insert(inventory)
+          .values(
+            variantsWithIds.map((v) => ({
+              id: createId(),
+              variantId: v.resolvedId,
+              quantity: v.stock,
+              reservedQuantity: 0,
+              lowStockAlert: v.lowStockAlert,
+            }))
+          )
+          .onConflictDoUpdate({
+            target: inventory.variantId,
+            set: {
+              quantity: sql`excluded.quantity`,
+              lowStockAlert: sql`excluded.low_stock_alert`,
+            },
+          });
+      }
+
+      // 4. Images - delete orphans, then bulk-upsert in ONE query.
+      if (input.images && input.images.length > 0) {
+        const incomingImageIds = input.images
+          .map((img) => img.id)
+          .filter((imgId): imgId is string => !!imgId);
+
+        if (incomingImageIds.length > 0) {
+          await tx
+            .delete(productImages)
+            .where(
+              and(
+                eq(productImages.productId, id),
+                notInArray(productImages.id, incomingImageIds)
+              )
+            );
+        } else {
+          await tx.delete(productImages).where(eq(productImages.productId, id));
+        }
+
+        const resolvedImageVariantIds = resolveImageVariantIds(
+          input.images,
+          variantsWithIds
+        );
+
+        // Bulk upsert all images - single INSERT ... ON CONFLICT DO UPDATE.
+        await tx
+          .insert(productImages)
+          .values(
+            input.images.map((img, idx) => ({
+              id: img.id ?? createId(),
+              productId: id,
+              url: img.url,
+              storagePath: img.storagePath,
+              alt: img.alt,
+              isPrimary: img.isPrimary,
+              sortOrder: img.sortOrder,
+              variantId: resolvedImageVariantIds[idx],
+            }))
+          )
+          .onConflictDoUpdate({
+            target: productImages.id,
+            set: {
+              url: sql`excluded.url`,
+              storagePath: sql`excluded.storage_path`,
+              alt: sql`excluded.alt`,
+              isPrimary: sql`excluded.is_primary`,
+              sortOrder: sql`excluded.sort_order`,
+              variantId: sql`excluded.variant_id`,
+            },
+          });
+      } else if (input.images && input.images.length === 0) {
+        // Explicitly cleared all images.
+        await tx.delete(productImages).where(eq(productImages.productId, id));
+      }
+    });
+  } catch (err) {
+    handleCatalogDbError(err);
+  }
 }
 export async function toggleAdminProductStatus(
   id: string,

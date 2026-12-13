@@ -41,6 +41,7 @@ export type AdminProductImageInput = {
   isPrimary: boolean;
   sortOrder: number;
   variantId: string | null; // null = product-level image
+  variantColor?: string | null; // used to link images to newly created color variants
 };
 
 export type AdminProductInput = {
