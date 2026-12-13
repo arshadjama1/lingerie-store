@@ -16,6 +16,22 @@ const MIME_TO_EXT: Record<string, string> = {
   "image/avif": "avif",
 };
 
+const EXT_TO_MIME: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  avif: "image/avif",
+};
+
+function resolveImageMimeType(file: File): string {
+  const normalized = file.type?.toLowerCase().trim();
+  if (normalized === "image/jpg") return "image/jpeg";
+  if (normalized && ALLOWED_TYPES.includes(normalized)) return normalized;
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  return EXT_TO_MIME[ext] ?? "";
+}
+
 /**
  * Create a plain admin storage client using the service-role key directly.
  * We intentionally use `createClient` (not `createServerClient`) so no
@@ -57,7 +73,8 @@ export const POST = withErrorHandling(async (req: Request) => {
   if (!file || !productId) {
     throw new AppError("file and productId are required", 400);
   }
-  if (!ALLOWED_TYPES.includes(file.type)) {
+  const mimeType = resolveImageMimeType(file);
+  if (!mimeType) {
     throw new AppError(
       `Invalid file type. Allowed: ${ALLOWED_TYPES.join(", ")}`,
       400
@@ -67,7 +84,7 @@ export const POST = withErrorHandling(async (req: Request) => {
     throw new AppError("File exceeds the 10 MB size limit", 400);
   }
 
-  const ext = MIME_TO_EXT[file.type] ?? "jpg";
+  const ext = MIME_TO_EXT[mimeType] ?? "jpg";
   const filename = `${createId()}_${Date.now()}.${ext}`;
   const storagePath = `products/${productId}/${filename}`;
 
@@ -80,7 +97,7 @@ export const POST = withErrorHandling(async (req: Request) => {
   const { error } = await supabase.storage
     .from("surekh-assets")
     .upload(storagePath, arrayBuffer, {
-      contentType: file.type,
+      contentType: mimeType,
       upsert: false,
     });
 

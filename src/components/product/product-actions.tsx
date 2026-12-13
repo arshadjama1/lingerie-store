@@ -153,7 +153,12 @@ export function ProductActions({ product, initialColor }: ProductActionsProps) {
           if (!img?.url || seenUrls.has(img.url)) return false;
           seenUrls.add(img.url);
           return true;
-        });
+        })
+        .sort(
+          (a, b) =>
+            Number(Boolean(b.isPrimary)) - Number(Boolean(a.isPrimary)) ||
+            (a.sortOrder ?? 0) - (b.sortOrder ?? 0)
+        );
       if (activeColorImages.length > 0) {
         baseImages = activeColorImages;
       }
@@ -161,11 +166,17 @@ export function ProductActions({ product, initialColor }: ProductActionsProps) {
 
     if (baseImages.length === 0) {
       const seenUrls = new Set<string>();
-      baseImages = product.images.filter((img) => {
-        if (!img?.url || seenUrls.has(img.url)) return false;
-        seenUrls.add(img.url);
-        return true;
-      });
+      baseImages = product.images
+        .filter((img) => {
+          if (!img?.url || seenUrls.has(img.url)) return false;
+          seenUrls.add(img.url);
+          return true;
+        })
+        .sort(
+          (a, b) =>
+            Number(Boolean(b.isPrimary)) - Number(Boolean(a.isPrimary)) ||
+            (a.sortOrder ?? 0) - (b.sortOrder ?? 0)
+        );
     }
 
     if (baseImages.length === 0) {

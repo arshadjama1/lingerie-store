@@ -253,13 +253,20 @@ export async function listProducts(
               c_inner.color_hex,
               (
                 SELECT pi.url FROM ${productImages} pi
-                WHERE pi.variant_id = c_inner.var_id AND pi.is_primary = true
+                JOIN ${productVariants} pv_img ON pv_img.id = pi.variant_id
+                WHERE pv_img.product_id = ${products}.id
+                  AND LOWER(TRIM(pv_img.color)) = LOWER(TRIM(c_inner.color))
+                ORDER BY pi.is_primary DESC, pi.sort_order ASC
                 LIMIT 1
               ) as primary_url,
               (
                 SELECT pi.url FROM ${productImages} pi
-                WHERE pi.variant_id = c_inner.var_id AND pi.is_primary = false
-                ORDER BY pi.sort_order LIMIT 1
+                JOIN ${productVariants} pv_img ON pv_img.id = pi.variant_id
+                WHERE pv_img.product_id = ${products}.id
+                  AND LOWER(TRIM(pv_img.color)) = LOWER(TRIM(c_inner.color))
+                  AND pi.is_primary = false
+                ORDER BY pi.sort_order ASC
+                LIMIT 1
               ) as secondary_url
             FROM (
               SELECT DISTINCT ON (pv_sub.color) pv_sub.color, pv_sub.color_hex, pv_sub.id as var_id
@@ -633,14 +640,16 @@ export async function searchProducts(
               (
                 SELECT pi.url 
                 FROM ${productImages} pi 
-                WHERE pi.variant_id = pv.id 
-                ORDER BY pi.sort_order 
+                JOIN ${productVariants} pv_img ON pv_img.id = pi.variant_id
+                WHERE pv_img.product_id = ${products.id}
+                  AND LOWER(TRIM(pv_img.color)) = LOWER(TRIM(pv.color))
+                ORDER BY pi.is_primary DESC, pi.sort_order ASC
                 LIMIT 1
               ) as image_url
             FROM ${productVariants} pv
             WHERE pv.product_id = ${products.id}
               AND pv.is_active = true
-            ORDER BY pv.color
+            ORDER BY pv.color, pv.sort_order ASC
           ) c
         )`,
         variants: sql<
@@ -819,14 +828,16 @@ export async function searchProducts(
               (
                 SELECT pi.url 
                 FROM ${productImages} pi 
-                WHERE pi.variant_id = pv.id 
-                ORDER BY pi.sort_order 
+                JOIN ${productVariants} pv_img ON pv_img.id = pi.variant_id
+                WHERE pv_img.product_id = ${products.id}
+                  AND LOWER(TRIM(pv_img.color)) = LOWER(TRIM(pv.color))
+                ORDER BY pi.is_primary DESC, pi.sort_order ASC
                 LIMIT 1
               ) as image_url
             FROM ${productVariants} pv
             WHERE pv.product_id = ${products.id}
               AND pv.is_active = true
-            ORDER BY pv.color
+            ORDER BY pv.color, pv.sort_order ASC
           ) c
         )`,
         variants: sql<
@@ -1272,14 +1283,16 @@ export async function getRelatedProducts(
             (
               SELECT pi.url 
               FROM ${productImages} pi 
-              WHERE pi.variant_id = pv.id 
-              ORDER BY pi.sort_order 
+              JOIN ${productVariants} pv_img ON pv_img.id = pi.variant_id
+              WHERE pv_img.product_id = ${products.id}
+                AND LOWER(TRIM(pv_img.color)) = LOWER(TRIM(pv.color))
+              ORDER BY pi.is_primary DESC, pi.sort_order ASC
               LIMIT 1
             ) as image_url
           FROM ${productVariants} pv
           WHERE pv.product_id = ${products.id}
             AND pv.is_active = true
-          ORDER BY pv.color
+          ORDER BY pv.color, pv.sort_order ASC
         ) c
       )`,
       variants: sql<
