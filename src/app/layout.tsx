@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { Playfair_Display, Poppins } from "next/font/google";
 
+import { Toaster } from "sonner";
+
 import { TopProgressBar } from "@/components/common/TopProgressBar";
 
 import "./globals.css";
@@ -67,6 +69,7 @@ export default function RootLayout({
       <body className="flex min-h-full flex-col font-sans">
         <TopProgressBar />
         {children}
+        <Toaster position="top-right" richColors closeButton />
       </body>
     </html>
   );

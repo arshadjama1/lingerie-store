@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useFieldArray, useForm } from "react-hook-form";
 import type { FieldErrors } from "react-hook-form";
 
@@ -202,7 +202,10 @@ export function AdminProductForm({
   brands,
 }: AdminProductFormProps) {
   const router = useRouter();
+  const submitLockRef = useRef(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isRedirecting, setIsRedirecting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [uploadingImages, setUploadingImages] = useState(false);
   const [tagInput, setTagInput] = useState("");
   const [tagList, setTagList] = useState<string[]>(() => {
@@ -829,21 +832,29 @@ export function AdminProductForm({
     }
   };
 
+  const reportFormError = (message: string) => {
+    setSubmitError(message);
+    toast.error(message);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
   const onInvalid = (formErrors: FieldErrors<ProductFormValues>) => {
     if (formErrors.name?.message) {
-      toast.error(formErrors.name.message);
+      reportFormError(formErrors.name.message);
       return;
     }
     if (formErrors.slug?.message) {
-      toast.error(formErrors.slug.message);
+      reportFormError(formErrors.slug.message);
       return;
     }
     if (formErrors.categoryId?.message) {
-      toast.error(formErrors.categoryId.message);
+      reportFormError(formErrors.categoryId.message);
       return;
     }
     if (formErrors.variants?.message) {
-      toast.error(formErrors.variants.message);
+      reportFormError(formErrors.variants.message);
       return;
     }
     if (Array.isArray(formErrors.variants)) {
@@ -859,17 +870,22 @@ export function AdminProductForm({
           rowErr?.mrp?.message ||
           rowErr?.stockQuantity?.message ||
           "Please check variant fields";
-        toast.error(`Variant #${idx + 1}: ${firstFieldErr}`);
+        reportFormError(`Variant #${idx + 1}: ${firstFieldErr}`);
         return;
       }
     }
-    toast.error("Please fix the highlighted validation errors before saving.");
+    reportFormError(
+      "Please fix the highlighted validation errors before saving."
+    );
   };
 
   const onSubmit = async (data: ProductFormValues) => {
-    try {
-      setIsSubmitting(true);
+    if (submitLockRef.current || isRedirecting) return;
+    submitLockRef.current = true;
+    setSubmitError(null);
+    setIsSubmitting(true);
 
+    try {
       const variantColorById = new Map<string, string>();
       for (const v of data.variants) {
         if (v.id && v.colorName) {
@@ -928,11 +944,20 @@ export function AdminProductForm({
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          throw new Error(
+            "Your admin session expired. Please sign in again in another tab and retry — your form entries are still preserved."
+          );
+        }
         throw new Error(
           err.error || `Failed to save product (HTTP ${res.status})`
         );
       }
 
+      // Keep the button locked in a Redirecting state so rapid clicks during
+      // Next.js App Router navigation cannot fire a duplicate POST/PUT.
+      setIsRedirecting(true);
+      setIsSubmitting(false);
       toast.success(
         mode === "create"
           ? "Product created successfully!"
@@ -941,11 +966,11 @@ export function AdminProductForm({
       router.push("/admin/products");
       router.refresh();
     } catch (error: unknown) {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
       const message =
         error instanceof Error ? error.message : "Something went wrong";
-      toast.error(message);
-    } finally {
-      setIsSubmitting(false);
+      reportFormError(message);
     }
   };
 
@@ -1012,13 +1037,18 @@ export function AdminProductForm({
 
           <button
             type="submit"
-            disabled={isSubmitting || uploadingImages}
-            className="inline-flex items-center gap-2 border border-[#3d0a20] bg-[#3d0a20] px-5 py-2 text-xs font-semibold tracking-wider text-white uppercase transition-colors hover:bg-[#5c1130] disabled:opacity-50"
+            disabled={isSubmitting || isRedirecting || uploadingImages}
+            className="inline-flex items-center gap-2 border border-[#3d0a20] bg-[#3d0a20] px-5 py-2 text-xs font-semibold tracking-wider text-white uppercase transition-colors hover:bg-[#5c1130] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isSubmitting ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>Saving...</span>
+                <span>{mode === "create" ? "Publishing..." : "Saving..."}</span>
+              </>
+            ) : isRedirecting ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>Redirecting...</span>
               </>
             ) : (
               <>
@@ -1031,6 +1061,31 @@ export function AdminProductForm({
           </button>
         </div>
       </div>
+
+      {submitError && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 border border-red-300 bg-red-50 px-4 py-3 text-xs font-medium text-red-800"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+            <div>
+              <p className="font-bold text-red-900">
+                Could not {mode === "create" ? "publish" : "save"} product
+              </p>
+              <p className="mt-0.5 text-red-700">{submitError}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSubmitError(null)}
+            className="text-red-500 hover:text-red-800"
+            aria-label="Dismiss error"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {/* Main 2-Column Grid */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">

@@ -58,6 +58,7 @@ export const POST = withErrorHandling(async (req) => {
   revalidatePath("/");
   revalidatePath("/products");
   revalidatePath(`/p/${result.data.slug}`);
+  revalidatePath("/admin/products");
 
   return NextResponse.json({ id }, { status: 201 });
 });
