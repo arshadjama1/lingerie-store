@@ -50,6 +50,7 @@ export const PUT = withErrorHandling(async (req: Request, ctx?: unknown) => {
   revalidatePath("/products");
   revalidatePath(`/products/${result.data.slug}`);
   revalidatePath(`/p/${result.data.slug}`);
+  revalidatePath("/admin/products");
 
   return NextResponse.json({ success: true });
 });
